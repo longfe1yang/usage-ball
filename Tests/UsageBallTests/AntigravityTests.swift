@@ -1,0 +1,207 @@
+import Foundation
+import Testing
+@testable import UsageBall
+
+@Test func detectsForegroundProvider() {
+    #expect(UsageProvider.foreground(bundleIdentifier: "com.openai.chat") == .chatGPT)
+    #expect(UsageProvider.foreground(bundleIdentifier: "com.openai.codex") == .chatGPT)
+    #expect(UsageProvider.foreground(bundleIdentifier: "com.google.antigravity") == .antigravity)
+    #expect(UsageProvider.foreground(bundleIdentifier: "com.apple.finder") == nil)
+    #expect(UsageProvider.foreground(bundleIdentifier: nil) == nil)
+}
+
+@Test func parsesGroupedAntigravityQuotaAndExhaustedWindows() throws {
+    let data = Data(#"""
+    {"response":{"groups":[{"displayName":"Gemini","buckets":[
+      {"bucketId":"session","displayName":"基础额度","window":"5 hours","remainingFraction":0.73,"resetTime":"2026-11-24T10:00:00.123Z"},
+      {"bucketId":"weekly","displayName":"周额度","window":"weekly","remainingFraction":0,"resetTime":{"seconds":"1795608000"}},
+      {"bucketId":"credits","remainingAmount":"100"},
+      {"bucketId":"disabled","remainingFraction":0.1,"disabled":true}
+    ]}],"buckets":[{"bucketId":"deprecated","remainingFraction":1}]}}
+    """#.utf8)
+    let snapshot = try AntigravityQuotaParser.parse(data)
+    #expect(snapshot.buckets.count == 2)
+    #expect(snapshot.fiveHourBucket?.remainingPercent == 73)
+    #expect(snapshot.sevenDayBucket?.remainingPercent == 0)
+    #expect(snapshot.tightestBucket?.id.contains("weekly") == true)
+    #expect(snapshot.fiveHourBucket?.resetsAt != nil)
+    #expect(snapshot.sevenDayBucket?.resetsAt == Date(timeIntervalSince1970: 1_795_608_000))
+    #expect(snapshot.resetCredits.availableCount == 0)
+}
+
+@Test func parsesUserStatusQuotaWithoutInventingMissingQuota() throws {
+    let data = Data(#"""
+    {"userStatus":{"userTier":{"name":"Google AI Pro"},"cascadeModelConfigData":{"clientModelConfigs":[
+      {"label":"Gemini Pro","modelId":"pro","quotaInfo":{"remainingFraction":0.29}},
+      {"label":"Claude","modelId":"claude","quotaInfo":{"resetTime":"2026-11-25T10:00:00Z"}},
+      {"label":"No quota"},
+      {"label":"Unavailable","disabled":true,"quotaInfo":{"remainingFraction":1}}
+    ]}}}
+    """#.utf8)
+    let snapshot = try AntigravityQuotaParser.parse(data)
+    #expect(snapshot.planType == "Google AI Pro")
+    #expect(snapshot.buckets.count == 2)
+    #expect(snapshot.buckets[0].remainingPercent == 29)
+    #expect(snapshot.buckets[1].remainingPercent == 0)
+    #expect(snapshot.buckets.allSatisfy { $0.windowDurationMinutes == nil })
+}
+
+@Test func supportsSnakeCaseAndClampsAntigravityFraction() throws {
+    let snapshot = try AntigravityQuotaParser.parse(Data(#"""
+    {"client_model_configs":[
+      {"model_id":"high","label":"High","quota_info":{"remaining_fraction":2}},
+      {"model_id":"low","label":"Low","quota_info":{"remaining_fraction":-1}},
+      {"model_id":"invalid","quota_info":{"remaining_fraction":"NaN"}},
+      {"model_id":"bool","quota_info":{"remaining_fraction":true}}
+    ]}
+    """#.utf8))
+    #expect(snapshot.buckets.count == 2)
+    #expect(snapshot.buckets.map(\.remainingPercent) == [100, 0])
+}
+
+@Test func emptyOrAmountOnlyQuotaDoesNotPretendToBeFull() {
+    for text in ["{}", #"{"response":{"groups":[]}}"#,
+                 #"{"buckets":[{"bucketId":"credits","remainingAmount":"100"}]}"#] {
+        #expect(throws: AntigravityClientError.self) {
+            try AntigravityQuotaParser.parse(Data(text.utf8))
+        }
+    }
+}
+
+@Test func validatesDaemonMetadata() throws {
+    func connection(_ text: String) throws -> AntigravityConnection {
+        try JSONDecoder().decode(AntigravityConnection.self, from: Data(text.utf8))
+    }
+    #expect(try connection(#"{"pid":123,"httpPort":50000,"csrfToken":"local-only"}"#).isValid)
+    #expect(try !connection(#"{"pid":0,"httpPort":50000,"csrfToken":"local-only"}"#).isValid)
+    #expect(try !connection(#"{"pid":123,"httpPort":80,"csrfToken":"local-only"}"#).isValid)
+    #expect(try !connection(#"{"pid":123,"httpPort":70000,"csrfToken":"local-only"}"#).isValid)
+    #expect(try !connection(#"{"pid":123,"httpPort":50000,"csrfToken":""}"#).isValid)
+    #expect(try !connection(#"{"pid":123,"httpPort":50000,"csrfToken":"injected\nheader"}"#).isValid)
+}
+
+private actor PendingUsageReads {
+    private var pending: [UsageProvider: [CheckedContinuation<UsageSnapshot, any Error>]] = [:]
+    func read(_ provider: UsageProvider) async throws -> UsageSnapshot {
+        try await withCheckedThrowingContinuation { pending[provider, default: []].append($0) }
+    }
+    func count(_ provider: UsageProvider) -> Int { pending[provider]?.count ?? 0 }
+    func finish(_ provider: UsageProvider, _ result: Result<UsageSnapshot, any Error>) {
+        guard pending[provider]?.isEmpty == false else { return }
+        let continuation = pending[provider]!.removeFirst()
+        continuation.resume(with: result)
+    }
+}
+
+private func sampleUsage(_ title: String, used: Int) -> UsageSnapshot {
+    UsageSnapshot(buckets: [LimitBucket(id: title, limitID: title, title: title,
+        windowRole: "primary", usedPercent: used, resetsAt: nil, windowDurationMinutes: nil)],
+        resetCredits: .empty, planType: nil, fetchedAt: .now)
+}
+
+@MainActor
+private func eventually(_ condition: () async -> Bool) async -> Bool {
+    for _ in 0..<1_000 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return false
+}
+
+@MainActor
+@Test func foregroundSwitchUsesSeparateCachesAndPausesForOtherApps() async throws {
+    let suite = "local.usageball.tests.providers.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let gpt = sampleUsage("GPT", used: 20)
+    let ag = sampleUsage("AG", used: 70)
+    defaults.set(try JSONEncoder().encode(gpt), forKey: "usageSnapshot.v1")
+    defaults.set(try JSONEncoder().encode(ag), forKey: "usageSnapshot.antigravity.v1")
+    let reads = PendingUsageReads()
+    let store = UsageStore(defaults: defaults, snapshotReader: { try await reads.read($0) })
+    defer { store.stop() }
+    store.setForegroundApplication(bundleIdentifier: "com.openai.chat")
+    #expect(store.snapshot?.tightestBucket?.remainingPercent == 80)
+    #expect(await eventually { await reads.count(.chatGPT) == 1 })
+    store.setForegroundApplication(bundleIdentifier: "com.google.antigravity")
+    #expect(store.selectedProvider == .antigravity)
+    #expect(store.snapshot?.tightestBucket?.remainingPercent == 30)
+    #expect(await eventually { await reads.count(.antigravity) == 1 })
+    store.setForegroundApplication(bundleIdentifier: "local.usageball.macos")
+    #expect(store.isTrackingActive)
+    store.setForegroundApplication(bundleIdentifier: "com.apple.finder")
+    #expect(!store.isTrackingActive)
+    #expect(store.selectedProvider == .antigravity)
+    await store.refresh()
+    #expect(await reads.count(.antigravity) == 1)
+    await reads.finish(.chatGPT, .success(gpt))
+    await reads.finish(.antigravity, .success(ag))
+    let restored = UsageStore(defaults: defaults)
+    #expect(restored.selectedProvider == .antigravity)
+    #expect(restored.snapshot?.tightestBucket?.remainingPercent == 30)
+}
+
+@MainActor
+@Test func staleGPTSuccessCannotOverwriteAntigravityOrItsLoadingState() async throws {
+    let suite = "local.usageball.tests.race.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let reads = PendingUsageReads()
+    let store = UsageStore(defaults: defaults, snapshotReader: { try await reads.read($0) })
+    store.setForegroundApplication(bundleIdentifier: "com.openai.codex")
+    #expect(await eventually { await reads.count(.chatGPT) == 1 })
+    store.setForegroundApplication(bundleIdentifier: "com.google.antigravity")
+    #expect(store.snapshot == nil)
+    #expect(await eventually { await reads.count(.antigravity) == 1 })
+    await reads.finish(.chatGPT, .success(sampleUsage("old GPT", used: 1)))
+    for _ in 0..<20 { await Task.yield() }
+    #expect(store.snapshot == nil)
+    #expect(store.isRefreshing)
+    await reads.finish(.antigravity, .success(sampleUsage("AG", used: 60)))
+    #expect(await eventually { store.snapshot?.tightestBucket?.remainingPercent == 40 })
+    #expect(store.connectionState == .ready)
+    #expect(!store.isRefreshing)
+    #expect(defaults.data(forKey: "usageSnapshot.v1") == nil)
+    #expect(defaults.data(forKey: "usageSnapshot.antigravity.v1") != nil)
+}
+
+@MainActor
+@Test func staleAntigravityErrorCannotBreakGPTAfterSwitching() async throws {
+    let suite = "local.usageball.tests.error.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let reads = PendingUsageReads()
+    let store = UsageStore(defaults: defaults, snapshotReader: { try await reads.read($0) })
+    store.setForegroundApplication(bundleIdentifier: "com.google.antigravity")
+    #expect(await eventually { await reads.count(.antigravity) == 1 })
+    store.setForegroundApplication(bundleIdentifier: "com.openai.chat")
+    #expect(await eventually { await reads.count(.chatGPT) == 1 })
+    await reads.finish(.chatGPT, .success(sampleUsage("GPT", used: 10)))
+    #expect(await eventually { store.connectionState == .ready })
+    await reads.finish(.antigravity, .failure(AntigravityClientError.unavailable))
+    for _ in 0..<20 { await Task.yield() }
+    #expect(store.selectedProvider == .chatGPT)
+    #expect(store.connectionState == .ready)
+    #expect(store.snapshot?.tightestBucket?.remainingPercent == 90)
+}
+
+@MainActor
+@Test func returningToSameProviderRejectsPrePauseResponse() async throws {
+    let suite = "local.usageball.tests.resume.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let reads = PendingUsageReads()
+    let store = UsageStore(defaults: defaults, snapshotReader: { try await reads.read($0) })
+    store.setForegroundApplication(bundleIdentifier: "com.google.antigravity")
+    #expect(await eventually { await reads.count(.antigravity) == 1 })
+    store.setForegroundApplication(bundleIdentifier: "com.apple.finder")
+    store.setForegroundApplication(bundleIdentifier: "com.google.antigravity")
+    #expect(await eventually { await reads.count(.antigravity) == 2 })
+    await reads.finish(.antigravity, .success(sampleUsage("stale", used: 1)))
+    for _ in 0..<20 { await Task.yield() }
+    #expect(store.snapshot == nil)
+    #expect(store.isRefreshing)
+    await reads.finish(.antigravity, .success(sampleUsage("fresh", used: 40)))
+    #expect(await eventually { store.snapshot?.tightestBucket?.remainingPercent == 60 })
+    #expect(!store.isRefreshing)
+}
