@@ -135,6 +135,7 @@ enum AntigravityQuotaParser {
         let groups = array(response, "groups")
         for (index, group) in groups.enumerated() {
             let groupName = string(group, "displayName") ?? ""
+            guard isGeminiLabel(groupName) else { continue }
             for item in array(group, "buckets") {
                 if let bucket = summaryBucket(item, groupName: groupName, groupID: "group-\(index)") {
                     if ids.insert(bucket.id).inserted { buckets.append(bucket) }
@@ -145,6 +146,7 @@ enum AntigravityQuotaParser {
         if groups.isEmpty {
             for item in array(response, "buckets") {
                 if let bucket = summaryBucket(item, groupName: "", groupID: "summary"),
+                   isGeminiLabel(bucket.title) || isGeminiLabel(bucket.id),
                    ids.insert(bucket.id).inserted { buckets.append(bucket) }
             }
         }
@@ -154,10 +156,12 @@ enum AntigravityQuotaParser {
             let config = object(user, "cascadeModelConfigData") ?? root
             for item in array(config, "clientModelConfigs") {
                 guard let quota = object(item, "quotaInfo"), item["disabled"] as? Bool != true else { continue }
+                let modelID = string(item, "modelId") ?? ""
+                let name = string(item, "label") ?? (modelID.isEmpty ? "模型额度" : modelID)
+                guard isGeminiLabel(name) || isGeminiLabel(modelID) else { continue }
                 // Proto3 omits a zero-valued remainingFraction for exhausted models.
                 guard let fraction = fraction(quota, defaultZero: true) else { continue }
-                let name = string(item, "label") ?? string(item, "modelId") ?? "模型额度"
-                let id = "model:" + (string(item, "modelId") ?? name)
+                let id = "model:" + (modelID.isEmpty ? name : modelID)
                 if ids.insert(id).inserted {
                     buckets.append(makeBucket(id: id, title: name, fraction: fraction,
                                               reset: date(value(quota, "resetTime")), duration: nil))
@@ -220,6 +224,10 @@ enum AntigravityQuotaParser {
         if ["7d", "7days", "7-day", "week", "7天"].contains(where: text.contains) { return 10_080 }
         if ["24h", "1day", "daily", "每日"].contains(where: text.contains) { return 1_440 }
         return nil
+    }
+
+    private static func isGeminiLabel(_ text: String) -> Bool {
+        text.localizedCaseInsensitiveContains("gemini")
     }
 
     private static func value(_ object: [String: Any], _ key: String) -> Any? {

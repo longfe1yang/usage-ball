@@ -12,15 +12,20 @@ import Testing
 
 @Test func parsesGroupedAntigravityQuotaAndExhaustedWindows() throws {
     let data = Data(#"""
-    {"response":{"groups":[{"displayName":"Gemini","buckets":[
+    {"response":{"groups":[{"displayName":"Gemini Models","buckets":[
       {"bucketId":"session","displayName":"基础额度","window":"5 hours","remainingFraction":0.73,"resetTime":"2026-11-24T10:00:00.123Z"},
       {"bucketId":"weekly","displayName":"周额度","window":"weekly","remainingFraction":0,"resetTime":{"seconds":"1795608000"}},
       {"bucketId":"credits","remainingAmount":"100"},
       {"bucketId":"disabled","remainingFraction":0.1,"disabled":true}
+    ]},{"displayName":"Claude and GPT Models","buckets":[
+      {"bucketId":"claude-session","displayName":"5h","window":"5 hours","remainingFraction":0.12},
+      {"bucketId":"claude-weekly","displayName":"weekly","window":"weekly","remainingFraction":0.25}
     ]}],"buckets":[{"bucketId":"deprecated","remainingFraction":1}]}}
     """#.utf8)
     let snapshot = try AntigravityQuotaParser.parse(data)
     #expect(snapshot.buckets.count == 2)
+    #expect(snapshot.visibleBuckets.count == 2)
+    #expect(snapshot.buckets.allSatisfy { $0.title.localizedCaseInsensitiveContains("gemini") })
     #expect(snapshot.fiveHourBucket?.remainingPercent == 73)
     #expect(snapshot.sevenDayBucket?.remainingPercent == 0)
     #expect(snapshot.tightestBucket?.id.contains("weekly") == true)
@@ -32,8 +37,9 @@ import Testing
 @Test func parsesUserStatusQuotaWithoutInventingMissingQuota() throws {
     let data = Data(#"""
     {"userStatus":{"userTier":{"name":"Google AI Pro"},"cascadeModelConfigData":{"clientModelConfigs":[
-      {"label":"Gemini Pro","modelId":"pro","quotaInfo":{"remainingFraction":0.29}},
-      {"label":"Claude","modelId":"claude","quotaInfo":{"resetTime":"2026-11-25T10:00:00Z"}},
+      {"label":"Gemini Pro","modelId":"gemini-pro","quotaInfo":{"remainingFraction":0.29}},
+      {"label":"Gemini Flash","modelId":"gemini-flash","quotaInfo":{"resetTime":"2026-11-25T10:00:00Z"}},
+      {"label":"Claude","modelId":"claude","quotaInfo":{"remainingFraction":0.1}},
       {"label":"No quota"},
       {"label":"Unavailable","disabled":true,"quotaInfo":{"remainingFraction":1}}
     ]}}}
@@ -43,20 +49,73 @@ import Testing
     #expect(snapshot.buckets.count == 2)
     #expect(snapshot.buckets[0].remainingPercent == 29)
     #expect(snapshot.buckets[1].remainingPercent == 0)
+    #expect(snapshot.buckets.allSatisfy { $0.title.localizedCaseInsensitiveContains("gemini") })
     #expect(snapshot.buckets.allSatisfy { $0.windowDurationMinutes == nil })
 }
 
 @Test func supportsSnakeCaseAndClampsAntigravityFraction() throws {
     let snapshot = try AntigravityQuotaParser.parse(Data(#"""
     {"client_model_configs":[
-      {"model_id":"high","label":"High","quota_info":{"remaining_fraction":2}},
-      {"model_id":"low","label":"Low","quota_info":{"remaining_fraction":-1}},
-      {"model_id":"invalid","quota_info":{"remaining_fraction":"NaN"}},
-      {"model_id":"bool","quota_info":{"remaining_fraction":true}}
+      {"model_id":"gemini_high","label":"Gemini High","quota_info":{"remaining_fraction":2}},
+      {"model_id":"gemini_low","label":"Gemini Low","quota_info":{"remaining_fraction":-1}},
+      {"model_id":"claude_low","label":"Claude Low","quota_info":{"remaining_fraction":0.05}},
+      {"model_id":"gemini_invalid","quota_info":{"remaining_fraction":"NaN"}},
+      {"model_id":"gemini_bool","quota_info":{"remaining_fraction":true}}
     ]}
     """#.utf8))
     #expect(snapshot.buckets.count == 2)
     #expect(snapshot.buckets.map(\.remainingPercent) == [100, 0])
+}
+
+@Test func legacyCachedAntigravitySnapshotHidesClaudeAndGPTBuckets() {
+    let geminiWeekly = LimitBucket(
+        id: "antigravity:group-0:weekly",
+        limitID: "antigravity",
+        title: "Gemini Models · Weekly limit remaining · weekly",
+        windowRole: "primary",
+        usedPercent: 0,
+        resetsAt: nil,
+        windowDurationMinutes: 10_080
+    )
+    let geminiFiveHour = LimitBucket(
+        id: "antigravity:group-0:five-hour",
+        limitID: "antigravity",
+        title: "Gemini Models · Five hour limit remaining · 5h",
+        windowRole: "primary",
+        usedPercent: 0,
+        resetsAt: nil,
+        windowDurationMinutes: 300
+    )
+    let claudeWeekly = LimitBucket(
+        id: "antigravity:group-1:weekly",
+        limitID: "antigravity",
+        title: "Claude and GPT Models · Weekly limit remaining · weekly",
+        windowRole: "primary",
+        usedPercent: 21,
+        resetsAt: nil,
+        windowDurationMinutes: 10_080
+    )
+    let claudeFiveHour = LimitBucket(
+        id: "antigravity:group-1:five-hour",
+        limitID: "antigravity",
+        title: "Claude and GPT Models · Five hour limit remaining · 5h",
+        windowRole: "primary",
+        usedPercent: 80,
+        resetsAt: nil,
+        windowDurationMinutes: 300
+    )
+
+    let snapshot = UsageSnapshot(
+        buckets: [geminiWeekly, geminiFiveHour, claudeWeekly, claudeFiveHour],
+        resetCredits: .empty,
+        planType: "Google AI Pro",
+        fetchedAt: .now
+    )
+
+    #expect(snapshot.visibleBuckets.map(\.id) == [geminiWeekly.id, geminiFiveHour.id])
+    #expect(snapshot.fiveHourBucket?.remainingPercent == 100)
+    #expect(snapshot.sevenDayBucket?.remainingPercent == 100)
+    #expect(snapshot.tightestBucket?.id == geminiFiveHour.id)
 }
 
 @Test func emptyOrAmountOnlyQuotaDoesNotPretendToBeFull() {

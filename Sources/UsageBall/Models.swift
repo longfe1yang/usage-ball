@@ -122,6 +122,12 @@ struct LimitBucket: Identifiable, Codable, Equatable, Sendable {
         min(100, max(0, 100 - usedPercent))
     }
 
+    var isVisible: Bool {
+        guard limitID == "antigravity" else { return true }
+        return title.localizedCaseInsensitiveContains("gemini")
+            || id.localizedCaseInsensitiveContains("gemini")
+    }
+
     var severity: UsageSeverity {
         UsageSeverity.forRemainingPercent(remainingPercent)
     }
@@ -152,8 +158,12 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     let planType: String?
     let fetchedAt: Date
 
+    var visibleBuckets: [LimitBucket] {
+        buckets.filter(\.isVisible)
+    }
+
     var tightestBucket: LimitBucket? {
-        buckets.min {
+        visibleBuckets.min {
             if $0.remainingPercent == $1.remainingPercent {
                 return ($0.windowDurationMinutes ?? .max) < ($1.windowDurationMinutes ?? .max)
             }
@@ -170,7 +180,7 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     }
 
     private func tightestBucket(durationMinutes: Int) -> LimitBucket? {
-        buckets
+        visibleBuckets
             .filter { $0.windowDurationMinutes == durationMinutes }
             .min {
                 if $0.remainingPercent == $1.remainingPercent {

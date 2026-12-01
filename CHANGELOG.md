@@ -2,6 +2,14 @@
 
 本文件记录「用量提示球（UsageBall）」的版本变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.3.3] - 2026-12-01（Build 15）
+
+### 变更与修复
+- **Antigravity 仅展示 Gemini 模型额度**：
+  - 在解析层（`AntigravityQuotaParser`）过滤掉 `Claude / GPT` 等非 Gemini 分组与模型额度，避免 Claude / GPT 消耗拉低悬浮球上的 5 小时 / 7 天剩余显示。
+  - 在模型与展示层（`UsageSnapshot.visibleBuckets`、`DetailView`）同步过滤非 Gemini 条目，升级后无需手动清理旧离线缓存即可生效。
+  - 详情页底部标注更新为「Antigravity · Gemini 额度」，并补充对应自动化测试用例。
+
 ## [1.3.2] - 2026-11-25（Build 14）
 
 > 当前首个整理发布至 GitHub 仓库的完整通用版本，整合了 ChatGPT / Codex 与 Antigravity 双来源统一悬浮球能力。

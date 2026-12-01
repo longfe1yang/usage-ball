@@ -2,7 +2,7 @@
 
 一个原生 macOS 悬浮球应用（Swift 6 + SwiftUI + AppKit），以经典的「360 流量球」式透明玻璃水球界面，**自动跟随当前前台应用**，实时展示 **ChatGPT / Codex** 或 **Antigravity** 的剩余额度与重置倒计时。
 
-- **当前版本**：`v1.3.2`（Build `14`）
+- **当前版本**：`v1.3.3`（Build `15`）
 - **运行环境**：macOS 13 Ventura 及以上（支持 Apple Silicon `arm64` + Intel `x86_64` 通用二进制）
 - **版本记录**：详见 [CHANGELOG.md](./CHANGELOG.md)
 
@@ -36,7 +36,7 @@
 | 前台应用识别 | `com.openai.chat` / `com.openai.codex` | `com.google.antigravity` |
 | 本地通信方式 | 启动本机自带 `codex app-server --stdio`（JSON-RPC） | 读取 `~/.gemini/antigravity/daemon/hub_*.json`，直连 `127.0.0.1` |
 | 调用接口 | `account/rateLimits/read`<br>`account/rateLimitResetCredit/consume` | 依次兼容：`RetrieveUserQuotaSummary`、`GetUserStatus`、`GetCommandModelConfigs` |
-| 额度展示 | 主/次窗口及动态模型限额（5 小时 / 7 天等） | Gemini 与 Claude / GPT 共享额度组及各周期窗口（中文化展示） |
+| 额度展示 | 主/次窗口及动态模型限额（5 小时 / 7 天等） | 仅展示 Gemini 模型额度及各周期窗口（过滤 Claude / GPT，中文化展示） |
 | Reset 能力 | 支持（二次确认 + 幂等键） | 不适用（隐藏入口） |
 | 离线缓存键 | `usageSnapshot.v1` | `usageSnapshot.antigravity.v1` |
 
@@ -116,10 +116,10 @@ bash scripts/build-app.sh
 ### 打包 DMG 或 ZIP
 
 ```sh
-# 生成 dist/用量提示球-1.3.2-universal.dmg（含拖拽到 Applications 的安装界面）
+# 生成 dist/用量提示球-1.3.3-universal.dmg（含拖拽到 Applications 的安装界面）
 bash scripts/build-dmg.sh
 
-# 生成 dist/用量提示球-1.3.2-universal.zip（含通用版 App、源码与安装说明）
+# 生成 dist/用量提示球-1.3.3-universal.zip（含通用版 App、源码与安装说明）
 bash scripts/build-zip.sh
 ```
 

@@ -29,9 +29,8 @@ cat >> "$BUNDLE_DIR/安装说明.txt" <<'TEXT'
 无需提供账号密码或手动复制 Token。皮肤、位置和原有 GPT 缓存会保留。
 Antigravity 需要已打开并登录，当前适配 2.34.0 的本机服务格式。
 
-验证：25 项自动化测试通过，应用签名及双架构检查通过。
-Antigravity 的四项依次为：Gemini 每周额度、Gemini 五小时额度、Claude/GPT 每周额度、Claude/GPT 五小时额度。
-其中 Claude/GPT 指 Antigravity 内使用这些模型的额度，与 ChatGPT 自己的套餐额度分开。
+验证：自动化测试通过，应用签名及双架构检查通过。
+Antigravity 仅展示 Gemini 模型额度（每周额度、五小时额度），不展示 Claude / GPT 额度，避免与 ChatGPT 套餐用量混淆。
 source 文件夹包含完整源码和构建脚本。
 TEXT
 ditto -c -k --sequesterRsrc --keepParent "$BUNDLE_DIR" "$ZIP_PATH"

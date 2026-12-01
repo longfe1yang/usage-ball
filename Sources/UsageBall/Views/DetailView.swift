@@ -22,8 +22,8 @@ struct DetailView: View {
 
             ScrollView {
                 VStack(spacing: 10) {
-                    if let snapshot = store.snapshot, !snapshot.buckets.isEmpty {
-                        ForEach(snapshot.buckets) { bucket in
+                    if let snapshot = store.snapshot, !snapshot.visibleBuckets.isEmpty {
+                        ForEach(snapshot.visibleBuckets) { bucket in
                             LimitCard(bucket: bucket)
                         }
                         if store.selectedProvider == .chatGPT {
@@ -241,7 +241,7 @@ struct DetailView: View {
                     .padding(.vertical, 3)
                     .background(.primary.opacity(0.08), in: Capsule())
             }
-            Text(store.selectedProvider == .chatGPT ? "Agent/Codex 用量" : "Antigravity 额度")
+            Text(store.selectedProvider == .chatGPT ? "Agent/Codex 用量" : "Antigravity · Gemini 额度")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer()
