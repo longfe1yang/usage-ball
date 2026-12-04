@@ -2,7 +2,7 @@
 
 一个原生 macOS 悬浮球应用（Swift 6 + SwiftUI + AppKit），以经典的「360 流量球」式透明玻璃水球界面，**自动跟随当前前台应用**，实时展示 **ChatGPT / Codex** 或 **Antigravity** 的剩余额度与重置倒计时。
 
-- **当前版本**：`v1.3.3`（Build `15`）
+- **当前版本**：`v1.3.4`（Build `16`）
 - **运行环境**：macOS 13 Ventura 及以上（支持 Apple Silicon `arm64` + Intel `x86_64` 通用二进制）
 - **版本记录**：详见 [CHANGELOG.md](./CHANGELOG.md)
 
@@ -116,10 +116,10 @@ bash scripts/build-app.sh
 ### 打包 DMG 或 ZIP
 
 ```sh
-# 生成 dist/用量提示球-1.3.3-universal.dmg（含拖拽到 Applications 的安装界面）
+# 生成 dist/用量提示球-1.3.4-universal.dmg（含拖拽到 Applications 的安装界面）
 bash scripts/build-dmg.sh
 
-# 生成 dist/用量提示球-1.3.3-universal.zip（含通用版 App、源码与安装说明）
+# 生成 dist/用量提示球-1.3.4-universal.zip（含通用版 App、源码与安装说明）
 bash scripts/build-zip.sh
 ```
 

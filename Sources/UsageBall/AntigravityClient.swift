@@ -89,12 +89,18 @@ actor AntigravityClient {
         var lastError: any Error = AntigravityClientError.unavailable
         for connection in connections {
             try Task.checkCancellation()
-            // Recent releases expose shared quota groups; older releases return
-            // per-model quotaInfo via GetUserStatus / GetCommandModelConfigs.
-            for method in ["RetrieveUserQuotaSummary", "GetUserStatus", "GetCommandModelConfigs"] {
+            // Recent releases expose shared quota groups (5h + weekly). Try forceRefresh
+            // first, then fall back to cached summary before downgrading to per-model quotaInfo.
+            let attempts: [(method: String, body: String)] = [
+                ("RetrieveUserQuotaSummary", "{\"forceRefresh\":true}"),
+                ("RetrieveUserQuotaSummary", "{\"forceRefresh\":false}"),
+                ("GetUserStatus", "{}"),
+                ("GetCommandModelConfigs", "{}")
+            ]
+            for attempt in attempts {
                 try Task.checkCancellation()
                 do {
-                    let data = try await request(method, connection: connection)
+                    let data = try await request(attempt.method, body: attempt.body, connection: connection)
                     return try AntigravityQuotaParser.parse(data)
                 } catch is CancellationError {
                     throw CancellationError()
@@ -108,14 +114,14 @@ actor AntigravityClient {
         throw lastError
     }
 
-    private func request(_ method: String, connection: AntigravityConnection) async throws -> Data {
+    private func request(_ method: String, body: String, connection: AntigravityConnection) async throws -> Data {
         let url = URL(string: "http://127.0.0.1:\(connection.httpPort)/exa.language_server_pb.LanguageServerService/\(method)")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         request.setValue(connection.csrfToken, forHTTPHeaderField: "x-codeium-csrf-token")
-        request.httpBody = Data((method == "RetrieveUserQuotaSummary" ? "{\"forceRefresh\":true}" : "{}").utf8)
+        request.httpBody = Data(body.utf8)
         let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw AntigravityClientError.unavailable }
         if response.statusCode == 401 || response.statusCode == 403 { throw AntigravityClientError.unauthenticated }
@@ -133,9 +139,14 @@ enum AntigravityQuotaParser {
         var ids = Set<String>()
         let response = object(root, "response") ?? root
         let groups = array(response, "groups")
+        let hasNamedGeminiGroup = groups.contains { isGeminiLabel(string($0, "displayName") ?? "") }
         for (index, group) in groups.enumerated() {
             let groupName = string(group, "displayName") ?? ""
-            guard isGeminiLabel(groupName) else { continue }
+            if hasNamedGeminiGroup {
+                guard isGeminiLabel(groupName) else { continue }
+            } else {
+                guard !isExcludedThirdPartyLabel(groupName) else { continue }
+            }
             for item in array(group, "buckets") {
                 if let bucket = summaryBucket(item, groupName: groupName, groupID: "group-\(index)") {
                     if ids.insert(bucket.id).inserted { buckets.append(bucket) }
@@ -154,6 +165,7 @@ enum AntigravityQuotaParser {
         let user = object(root, "userStatus") ?? root
         if buckets.isEmpty {
             let config = object(user, "cascadeModelConfigData") ?? root
+            var modelBuckets: [LimitBucket] = []
             for item in array(config, "clientModelConfigs") {
                 guard let quota = object(item, "quotaInfo"), item["disabled"] as? Bool != true else { continue }
                 let modelID = string(item, "modelId") ?? ""
@@ -163,9 +175,12 @@ enum AntigravityQuotaParser {
                 guard let fraction = fraction(quota, defaultZero: true) else { continue }
                 let id = "model:" + (modelID.isEmpty ? name : modelID)
                 if ids.insert(id).inserted {
-                    buckets.append(makeBucket(id: id, title: name, fraction: fraction,
-                                              reset: date(value(quota, "resetTime")), duration: nil))
+                    modelBuckets.append(makeBucket(id: id, title: name, fraction: fraction,
+                                                   reset: date(value(quota, "resetTime")), duration: nil))
                 }
+            }
+            if let aggregated = aggregateModelBuckets(modelBuckets, now: now) {
+                buckets.append(aggregated)
             }
         }
         guard !buckets.isEmpty else { throw AntigravityClientError.noQuota }
@@ -178,12 +193,49 @@ enum AntigravityQuotaParser {
 
     private static func summaryBucket(_ item: [String: Any], groupName: String, groupID: String) -> LimitBucket? {
         guard item["disabled"] as? Bool != true, let remaining = fraction(item, defaultZero: false) else { return nil }
-        let name = string(item, "displayName") ?? string(item, "bucketId") ?? "可用额度"
+        let bucketID = string(item, "bucketId") ?? ""
+        let name = string(item, "displayName") ?? (bucketID.isEmpty ? "可用额度" : bucketID)
         let window = string(item, "window") ?? ""
         let title = [groupName, name, window].filter { !$0.isEmpty }.joined(separator: " · ")
-        let id = groupID + ":" + (string(item, "bucketId") ?? name + ":" + window)
+        let id = groupID + ":" + (bucketID.isEmpty ? name + ":" + window : bucketID)
+        let duration = windowMinutes(window) ?? windowMinutes(name) ?? windowMinutes(bucketID)
         return makeBucket(id: id, title: title, fraction: remaining,
-                          reset: date(value(item, "resetTime")), duration: windowMinutes(window))
+                          reset: date(value(item, "resetTime")), duration: duration)
+    }
+
+    private static func aggregateModelBuckets(_ buckets: [LimitBucket], now: Date) -> LimitBucket? {
+        guard let tightest = buckets.min(by: { lhs, rhs in
+            if lhs.remainingPercent != rhs.remainingPercent {
+                return lhs.remainingPercent < rhs.remainingPercent
+            }
+            let lhsReset = lhs.resetsAt ?? .distantFuture
+            let rhsReset = rhs.resetsAt ?? .distantFuture
+            if lhsReset != rhsReset {
+                return lhsReset < rhsReset
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }) else {
+            return nil
+        }
+
+        let resetsAt = tightest.resetsAt ?? buckets.compactMap(\.resetsAt).min()
+        let inferredFiveHour: Bool
+        if let resetsAt {
+            let interval = resetsAt.timeIntervalSince(now)
+            inferredFiveHour = interval >= 0 && interval <= 6 * 3_600
+        } else {
+            inferredFiveHour = false
+        }
+
+        return LimitBucket(
+            id: "antigravity:gemini:fallback",
+            limitID: "antigravity",
+            title: inferredFiveHour ? "Gemini 模型 · 5 小时额度" : "Gemini 模型 · 当前额度",
+            windowRole: "primary",
+            usedPercent: tightest.usedPercent,
+            resetsAt: resetsAt,
+            windowDurationMinutes: inferredFiveHour ? 300 : nil
+        )
     }
 
     private static func makeBucket(id: String, title: String, fraction: Double, reset: Date?, duration: Int?) -> LimitBucket {
@@ -228,6 +280,11 @@ enum AntigravityQuotaParser {
 
     private static func isGeminiLabel(_ text: String) -> Bool {
         text.localizedCaseInsensitiveContains("gemini")
+    }
+
+    private static func isExcludedThirdPartyLabel(_ text: String) -> Bool {
+        let lowercased = text.lowercased()
+        return ["claude", "gpt", "openai", "anthropic"].contains { lowercased.contains($0) }
     }
 
     private static func value(_ object: [String: Any], _ key: String) -> Any? {

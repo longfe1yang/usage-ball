@@ -2,6 +2,14 @@
 
 本文件记录「用量提示球（UsageBall）」的版本变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
+## [1.3.4] - 2026-12-04（Build 16）
+
+### 修复与优化
+- **修复 Antigravity 偶发回退到模型列表导致出现大量重复卡片的问题**：
+  - `RetrieveUserQuotaSummary` 在 `forceRefresh: true` 失败时，先尝试 `forceRefresh: false` 读取本机已有 5 小时 / 每周汇总，不再立刻降级到 `GetUserStatus`。
+  - 增强汇总分组与窗口时长识别（兼容 `window` / `displayName` / `bucketId` 字段及非 `Gemini` 命名的主分组）。
+  - 即使极端情况下回退到 `GetUserStatus` / `GetCommandModelConfigs`（或读取旧离线缓存中的多模型列表），也会自动将同一套 Gemini 变体（如 `High` / `XHigh` / `Medium` / `Low`）聚合为 1 条简洁的「Gemini 模型 · 5 小时额度 / 当前额度」，不再刷屏展开多张重复卡片。
+
 ## [1.3.3] - 2026-12-01（Build 15）
 
 ### 变更与修复

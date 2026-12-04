@@ -124,8 +124,11 @@ struct LimitBucket: Identifiable, Codable, Equatable, Sendable {
 
     var isVisible: Bool {
         guard limitID == "antigravity" else { return true }
-        return title.localizedCaseInsensitiveContains("gemini")
-            || id.localizedCaseInsensitiveContains("gemini")
+        let combined = (title + " " + id).lowercased()
+        let isExcludedThirdParty = ["claude", "gpt", "openai", "anthropic"].contains {
+            combined.contains($0)
+        }
+        return !isExcludedThirdParty
     }
 
     var severity: UsageSeverity {
@@ -159,7 +162,48 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     let fetchedAt: Date
 
     var visibleBuckets: [LimitBucket] {
-        buckets.filter(\.isVisible)
+        let filtered = buckets.filter(\.isVisible)
+        guard !filtered.isEmpty,
+              filtered.allSatisfy({ $0.limitID == "antigravity" && $0.id.hasPrefix("antigravity:model:") })
+        else {
+            return filtered
+        }
+
+        // Collapse legacy cached per-model Antigravity lists into one concise Gemini summary.
+        guard let tightest = filtered.min(by: { lhs, rhs in
+            if lhs.remainingPercent != rhs.remainingPercent {
+                return lhs.remainingPercent < rhs.remainingPercent
+            }
+            let lhsReset = lhs.resetsAt ?? .distantFuture
+            let rhsReset = rhs.resetsAt ?? .distantFuture
+            if lhsReset != rhsReset {
+                return lhsReset < rhsReset
+            }
+            return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
+        }) else {
+            return filtered
+        }
+
+        let resetsAt = tightest.resetsAt ?? filtered.compactMap(\.resetsAt).min()
+        let inferredFiveHour: Bool
+        if let resetsAt {
+            let interval = resetsAt.timeIntervalSince(fetchedAt)
+            inferredFiveHour = interval >= 0 && interval <= 6 * 3_600
+        } else {
+            inferredFiveHour = false
+        }
+
+        return [
+            LimitBucket(
+                id: "antigravity:gemini:fallback",
+                limitID: "antigravity",
+                title: inferredFiveHour ? "Gemini 模型 · 5 小时额度" : "Gemini 模型 · 当前额度",
+                windowRole: "primary",
+                usedPercent: tightest.usedPercent,
+                resetsAt: resetsAt,
+                windowDurationMinutes: inferredFiveHour ? 300 : nil
+            )
+        ]
     }
 
     var tightestBucket: LimitBucket? {

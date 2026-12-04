@@ -35,36 +35,79 @@ import Testing
 }
 
 @Test func parsesUserStatusQuotaWithoutInventingMissingQuota() throws {
+    let now = Date(timeIntervalSince1970: 1_764_046_800) // 2025-11-25T05:00:00Z
     let data = Data(#"""
     {"userStatus":{"userTier":{"name":"Google AI Pro"},"cascadeModelConfigData":{"clientModelConfigs":[
-      {"label":"Gemini Pro","modelId":"gemini-pro","quotaInfo":{"remainingFraction":0.29}},
-      {"label":"Gemini Flash","modelId":"gemini-flash","quotaInfo":{"resetTime":"2026-11-25T10:00:00Z"}},
+      {"label":"Gemini 4 Neon (High)","modelId":"gemini-4-neon-high","quotaInfo":{"remainingFraction":1.0,"resetTime":"2025-11-25T09:54:00Z"}},
+      {"label":"Gemini 4 Neon (XHigh)","modelId":"gemini-4-neon-xhigh","quotaInfo":{"remainingFraction":0.29,"resetTime":"2025-11-25T09:54:00Z"}},
+      {"label":"Gemini Flash","modelId":"gemini-flash","quotaInfo":{"resetTime":"2025-11-25T09:54:00Z"}},
       {"label":"Claude","modelId":"claude","quotaInfo":{"remainingFraction":0.1}},
       {"label":"No quota"},
       {"label":"Unavailable","disabled":true,"quotaInfo":{"remainingFraction":1}}
     ]}}}
     """#.utf8)
-    let snapshot = try AntigravityQuotaParser.parse(data)
+    let snapshot = try AntigravityQuotaParser.parse(data, now: now)
     #expect(snapshot.planType == "Google AI Pro")
-    #expect(snapshot.buckets.count == 2)
-    #expect(snapshot.buckets[0].remainingPercent == 29)
-    #expect(snapshot.buckets[1].remainingPercent == 0)
-    #expect(snapshot.buckets.allSatisfy { $0.title.localizedCaseInsensitiveContains("gemini") })
-    #expect(snapshot.buckets.allSatisfy { $0.windowDurationMinutes == nil })
+    #expect(snapshot.buckets.count == 1)
+    #expect(snapshot.buckets[0].remainingPercent == 0)
+    #expect(snapshot.buckets[0].title == "Gemini 模型 · 5 小时额度")
+    #expect(snapshot.fiveHourBucket?.remainingPercent == 0)
+    #expect(snapshot.buckets[0].resetsAt != nil)
 }
 
 @Test func supportsSnakeCaseAndClampsAntigravityFraction() throws {
-    let snapshot = try AntigravityQuotaParser.parse(Data(#"""
+    let highOnly = try AntigravityQuotaParser.parse(Data(#"""
     {"client_model_configs":[
       {"model_id":"gemini_high","label":"Gemini High","quota_info":{"remaining_fraction":2}},
-      {"model_id":"gemini_low","label":"Gemini Low","quota_info":{"remaining_fraction":-1}},
       {"model_id":"claude_low","label":"Claude Low","quota_info":{"remaining_fraction":0.05}},
       {"model_id":"gemini_invalid","quota_info":{"remaining_fraction":"NaN"}},
       {"model_id":"gemini_bool","quota_info":{"remaining_fraction":true}}
     ]}
     """#.utf8))
-    #expect(snapshot.buckets.count == 2)
-    #expect(snapshot.buckets.map(\.remainingPercent) == [100, 0])
+    #expect(highOnly.buckets.count == 1)
+    #expect(highOnly.buckets[0].remainingPercent == 100)
+
+    let lowClamped = try AntigravityQuotaParser.parse(Data(#"""
+    {"client_model_configs":[
+      {"model_id":"gemini_high","label":"Gemini High","quota_info":{"remaining_fraction":2}},
+      {"model_id":"gemini_low","label":"Gemini Low","quota_info":{"remaining_fraction":-1}}
+    ]}
+    """#.utf8))
+    #expect(lowClamped.buckets.count == 1)
+    #expect(lowClamped.buckets[0].remainingPercent == 0)
+}
+
+@Test func legacyCachedPerModelAntigravitySnapshotCollapsesToSingleSummary() {
+    let now = Date(timeIntervalSince1970: 1_796_347_070)
+    let reset = now.addingTimeInterval(4 * 3_600 + 54 * 60)
+    let models = [
+        "Gemini 4 Neon (High)",
+        "Gemini 4 Neon (XHigh)",
+        "Gemini 4 Neon (Medium)",
+        "Gemini 4 Neon (Low)",
+        "Gemini 4 Carbon (Medium)"
+    ].enumerated().map { index, name in
+        LimitBucket(
+            id: "antigravity:model:m\(index)",
+            limitID: "antigravity",
+            title: name,
+            windowRole: "primary",
+            usedPercent: 0,
+            resetsAt: reset,
+            windowDurationMinutes: nil
+        )
+    }
+
+    let snapshot = UsageSnapshot(
+        buckets: models,
+        resetCredits: .empty,
+        planType: "Google AI Pro",
+        fetchedAt: now
+    )
+
+    #expect(snapshot.visibleBuckets.count == 1)
+    #expect(snapshot.visibleBuckets[0].displayTitle == "Gemini 模型 · 5 小时额度")
+    #expect(snapshot.fiveHourBucket?.remainingPercent == 100)
 }
 
 @Test func legacyCachedAntigravitySnapshotHidesClaudeAndGPTBuckets() {
